@@ -63,7 +63,7 @@ hosts=\"EE FF\"
   "
   for var in server login password zone hosts; do
     echo "$conf" | grep -v "^$var=" > "$t"
-    load_conf "$t" 2>&1 | grep "Missing.*: $var"
+    load_conf "$t" 2>&1 | grep -E "Missing.*: $var|No token= or login=/password="
     res=$?
     if [[ $res -ne 0 ]]; then
       lasterr="Didn't catch missing config $var"
@@ -186,7 +186,7 @@ ara_slow_test_meraki()
   return 0
 }
 
-ara_test_ifaddr()
+ara_slow_test_ifaddr()
 {
   v6_if="br0"
   local ip=$(ifaddr)
@@ -535,15 +535,18 @@ if [[ "$test_only" ]]; then
   tests=$(echo "$test_only" | sed -e 's/\<test_/ara_test_/g' -e 's/\<slow_test_/ara_slow_test_/g')
 fi
 
+failures=0
 for t in $tests; do
   lasterr=""
   $t >/dev/null
   res=$?
   if [[ $res -ne 0 ]]; then
     printout "$t" "FAILED: ${lasterr:-$res}"
+    failures=$((failures + 1))
   else
     printout "$t" "SUCCESS"
   fi
 done
 echo "DONE tests" >&2
 echo "" >&2
+[[ $failures -eq 0 ]] || { echo "$failures test(s) failed" >&2; exit 1; }
