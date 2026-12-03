@@ -1,6 +1,6 @@
 # The .deb is architecture-independent, so build it on the native build platform
 # (avoids running the toolchain under QEMU for multi-arch images).
-FROM --platform=$BUILDPLATFORM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS build
+FROM --platform=$BUILDPLATFORM ubuntu:25.10@sha256:7cc5e35f6567ee8c66d2abb4aab0fd866669e6207c237c3a8f0947a5c7f17092 AS build
 # ronn comes from the Ubuntu archive (signed) instead of unpinned rubygems
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -19,7 +19,7 @@ RUN ./build.sh -us
 FROM scratch AS deb
 COPY --from=build_result /src/debbuild/*.deb /
 
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS base
+FROM ubuntu:25.10@sha256:7cc5e35f6567ee8c66d2abb4aab0fd866669e6207c237c3a8f0947a5c7f17092 AS base
 COPY --from=build_result /src/debbuild/araddclient*.deb /tmp/araddclient.deb
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
