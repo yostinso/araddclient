@@ -81,3 +81,15 @@ mymethod()
   curl -s http://10.0.0.1/index.json | jq -r ".result.${protocol_ver}.ip"
 }
 ```
+
+## Releasing
+The version lives in the `VERSION` file. To cut a release, bump it in your PR (e.g. `1.03` → `1.04`);
+when the PR is merged, CI tags `v1.04`, publishes `ghcr.io/yostinso/araddclient:1.04`, and creates a
+GitHub Release with the `.deb` attached.
+
+Merges that don't change `VERSION` still publish `ghcr.io/yostinso/araddclient:latest`, and their `.deb`
+(downloadable from the workflow run) gets a snapshot version such as `1.03+git20261203.c50e180`, which
+sorts after `1.03` and before `1.04`.
+
+Debian compares each number separately, so `1.1` sorts *before* `1.03`; keep versions increasing under
+that rule (e.g. `1.03` → `1.04` → … → `1.10`, or jump to `2.0`).

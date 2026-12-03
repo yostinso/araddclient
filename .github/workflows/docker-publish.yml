@@ -1,15 +1,19 @@
-name: Build and publish container
+name: Build, publish and release
+
+# Merges to the default branch always publish the container image (latest, sha-*).
+# When VERSION names a version that has no v<VERSION> tag yet, the run also tags it,
+# publishes the image as <VERSION>, and creates a GitHub Release with the .deb.
 
 on:
   push:
     branches: [master, main]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # PR runs replace each other; default-branch runs queue so releases never race
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions: {}
 
@@ -48,19 +52,72 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+      previous_tag: ${{ steps.version.outputs.previous_tag }}
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # build.sh derives the package version and changelog from git tags/history
+          # build.sh derives the changelog (and snapshot versions) from git tags/history
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Determine version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          ON_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          version=$(tr -d '[:space:]' < VERSION)
+          release=false
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "v$version is already released; this build is a snapshot"
+          elif [[ $EVENT != pull_request && $ON_DEFAULT_BRANCH == true ]]; then
+            release=true
+            echo "Releasing v$version"
+          else
+            echo "v$version would be released when this is merged"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "previous_tag=$(git tag -l 'v*' | sort -V | tail -n 1)" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Built first; the image build below reuses the same cached stage, so the
+      # released .deb is byte-for-byte the one installed in the image.
+      - name: Build .deb
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: deb
+          outputs: type=local,dest=dist
+          cache-from: type=gha
+
+      - name: Check .deb version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE: ${{ steps.version.outputs.release }}
+        run: |
+          ls -l dist
+          if [[ $RELEASE == true && ! -f dist/araddclient_${VERSION}-ubuntu1_all.deb ]]; then
+            echo "::error::Expected dist/araddclient_${VERSION}-ubuntu1_all.deb"
+            exit 1
+          fi
+
+      - name: Upload .deb
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deb
+          path: dist/*.deb
+          if-no-files-found: error
 
       - name: Log in to ghcr.io
         if: github.event_name != 'pull_request'
@@ -77,11 +134,12 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
-            type=match,pattern=v(.*),group=1
+            type=raw,value=${{ steps.version.outputs.version }},enable=${{ steps.version.outputs.release == 'true' }}
             type=ref,event=pr
             type=sha
 
-      - name: Build and push
+      - name: Build and push image
+        id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           # Use the checked-out workspace (not the git URL context) so .git is available to build.sh
@@ -94,3 +152,47 @@ jobs:
           cache-to: type=gha,mode=max
           provenance: mode=max
           sbom: true
+
+  release:
+    needs: build
+    if: needs.build.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download .deb
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deb
+          path: dist
+
+      - name: Create tag and release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          PREVIOUS_TAG: ${{ needs.build.outputs.previous_tag }}
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        run: |
+          cat > notes.md <<EOF
+          ## Container image
+
+          \`\`\`
+          docker pull ${IMAGE}:${VERSION}
+          docker pull ${IMAGE}@${DIGEST}
+          \`\`\`
+
+          ## Debian package
+
+          \`\`\`
+          sudo apt install ./araddclient_${VERSION}-ubuntu1_all.deb
+          \`\`\`
+          EOF
+          # Creates the v$VERSION tag at the built commit
+          gh release create "v$VERSION" dist/*.deb \
+            --target "$GITHUB_SHA" \
+            --title "araddclient $VERSION" \
+            --notes-file notes.md \
+            --generate-notes \
+            ${PREVIOUS_TAG:+--notes-start-tag "$PREVIOUS_TAG"}

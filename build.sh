@@ -1,7 +1,5 @@
 #!/bin/bash
 
-default_version=1.0
-version_increment=0.01
 prefix=araddclient
 DEBEMAIL="yostinso@aradine.com"
 DEBFULLNAME="E.O. Stinson"
@@ -12,11 +10,13 @@ help()
   echo "build.sh -- Debian package builder for araddclient" >&2
   echo "" >&2
   echo "Usage:" >&2
-  echo "  ./build.sh [-u] [-r] [-v n.nn]" >&2
+  echo "  ./build.sh [-u] [-r] [-us]" >&2
   echo ""
-  echo "  -r    Create new version at HEAD and update the release tag" >&2
+  echo "  The version comes from the VERSION file. If that version is already" >&2
+  echo "  tagged at an earlier commit, a snapshot version is built instead." >&2
+  echo ""
+  echo "  -r    Tag HEAD as v<VERSION> and update the release tag" >&2
   echo "  -u    Don't delete the build folder before running" >&2
-  echo "  -v    Increment the version by n.nn instead of $version_increment" >&2
   echo "  -us   Skip signing" >&2
   echo ""
 }
@@ -33,10 +33,6 @@ parse_args()
         update_only=1
         shift
         ;;
-      -v)
-        version_increment=$2
-        shift 2
-        ;;
       -us)
         skip_signing="-uc -us"
         shift
@@ -51,24 +47,35 @@ parse_args()
 
 get_build_version()
 {
-  local head_version=$(git tag -l v* --points-at HEAD | sed -e 's/^v//' | sort -n)
-  if [[ -z $head_version ]]; then
-    local last_version=$(get_versions | head -n 1)
-    get_next_version $last_version
+  local base
+  base=$(tr -d '[:space:]' < VERSION 2>/dev/null)
+  if [[ -z $base ]]; then
+    echo "VERSION file is missing or empty" >&2
+    return 1
+  fi
+
+  local tag_hash=$(git rev-list -n 1 "v$base" 2>/dev/null)
+  if [[ -z $tag_hash ]]; then
+    # Unreleased version: it must sort after every existing release
+    local latest=$(get_versions | head -n 1)
+    if [[ -n $latest ]] && ! dpkg --compare-versions "$base" gt "$latest"; then
+      echo "VERSION $base is not newer than the latest release v$latest" >&2
+      return 1
+    fi
+    echo "$base"
+  elif [[ $tag_hash == $(git rev-parse HEAD) ]]; then
+    # Building the release commit itself
+    echo "$base"
   else
-    echo $head_version
+    # Already released at an earlier commit: snapshot that sorts after $base
+    # and before the next release, e.g. 1.03+git20261203.c50e180
+    echo "${base}+git$(git show -s --format=%cd --date=format:%Y%m%d HEAD).$(git rev-parse --short=7 HEAD)"
   fi
 }
 
 get_versions()
 {
-  git tag -l v* | sed -e 's/^v//' | sort -n -r
-}
-
-get_next_version()
-{
-  local last=$1
-  echo "$1 + $version_increment" | bc
+  git tag -l 'v*' | sed -e 's/^v//' | sort -V -r
 }
 
 generate_changes_for()
@@ -87,13 +94,16 @@ generate_changes_for()
 
 generate_changelog()
 {
+  local version="$1"
   local first_hash=$(git rev-list --max-parents=0 HEAD)
 
   local cur_version=$(get_versions | head -n 1)
   local cur_hash=$(git show -s --format="%H" v$cur_version)
-  local next_version=$(get_next_version $cur_version)
 
-  generate_changes_for $next_version $cur_hash HEAD
+  # Entry for this build, unless HEAD is the latest release itself
+  if [[ $version != "$cur_version" ]]; then
+    generate_changes_for "$version" $cur_hash HEAD
+  fi
 
   local v
   local prev_hash
@@ -237,7 +247,8 @@ files="araddclient araddclient.service araddclient.timer docs/araddclient.conf.e
 manpages="araddclient.8 araddclient.conf.8"
 
 # Prepare files
-version=$(get_build_version)
+version=$(get_build_version) || exit
+echo "Building version $version" >&2
 dir="$prefix-$version"
 debdir="$dir/debian"
 do_prepare "$version" "$dir" "$files" "$manpages" || exit
@@ -251,7 +262,7 @@ generate_docs > "$debdir/araddclient-docs.docs" || exit
 cp pkg/* "$debdir/" || exit
 
 # Other files
-generate_changelog > "$debdir/changelog" || exit
+generate_changelog "$version" > "$debdir/changelog" || exit
 generate_control > "$debdir/control" || exit
 generate_rules > "$debdir/rules" || exit
 
@@ -268,6 +279,10 @@ gpg-agent || gpg-agent --daemon
 relocate_build $(dirname "$0") "$version" || exit
 
 if [[ "$set_release_tag" ]]; then
+  if [[ $version == *+git* ]]; then
+    echo "VERSION is already released; bump VERSION before tagging a release" >&2
+    exit 1
+  fi
   git tag v$version HEAD || exit
   git tag -f release HEAD || exit
 fi
