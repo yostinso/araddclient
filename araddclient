@@ -147,7 +147,7 @@ meraki()
 }
 
 ifaddr() {
-  ip --oneline -6 addr show dev "$v6_if" scope global mngtmpaddr | grep -v 'inet6 f[cdef]' | awk '{ print $4 }' | head -n 1 | sed -e 's/\/.*//g'
+  ip --oneline -6 addr show dev "$v6_if" scope global | grep -v 'inet6 f[cdef]' | awk '{ print $4 }' | head -n 1 | sed -e 's/\/.*//g'
 }
 
 get_ipv4()
